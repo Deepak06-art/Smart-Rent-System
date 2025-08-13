@@ -1,0 +1,325 @@
+import java.io.*;
+import java.util.*;
+
+/**
+ * SmartRentSystem.java
+ * Single-file IntelliJ-ready program.
+ *
+ * File format (tenants.txt):
+ * First line -> baseRent,waterBill,ebRate
+ * Subsequent lines -> name,roomNumber,lastReading
+ */
+
+public class SmartRentSystem {
+    private static final String FILE_NAME = "tenants.txt";
+    private static final String OWNER_PASSWORD = "owner123";
+    private static final Scanner sc = new Scanner(System.in);
+
+    // Global rates (shared by all tenants)
+    private static int baseRent = 0;
+    private static int waterBill = 0;
+    private static int ebRate = 7; // default
+
+    // Tenant model
+    static class Tenant {
+        String name;
+        int room;
+        int lastReading;
+
+        Tenant(String name, int room, int lastReading) {
+            this.name = name;
+            this.room = room;
+            this.lastReading = lastReading;
+        }
+
+        String toCSV() {
+            return name + "," + room + "," + lastReading;
+        }
+
+        static Tenant fromCSV(String line) {
+            String[] p = line.split(",", -1);
+            if (p.length != 3) return null;
+            try {
+                String name = p[0];
+                int room = Integer.parseInt(p[1]);
+                int last = Integer.parseInt(p[2]);
+                return new Tenant(name, room, last);
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public String toString() {
+            return String.format("%s (Room %d) - lastReading=%d", name, room, lastReading);
+        }
+    }
+
+    // In-memory list
+    private static final ArrayList<Tenant> tenants = new ArrayList<>();
+
+    public static void main(String[] args) {
+        loadFromFile();
+
+        while (true) {
+            System.out.println("\n=== Smart Rent System ===");
+            System.out.println("1) Owner");
+            System.out.println("2) Tenant");
+            System.out.println("3) Exit");
+            System.out.print("Choose role: ");
+            String choice = sc.nextLine().trim();
+
+            switch (choice) {
+                case "1" -> ownerFlow();
+                case "2" -> tenantFlow();
+                case "3" -> {
+                    saveToFile();
+                    System.out.println("Saved. Goodbye!");
+                    return;
+                }
+                default -> System.out.println("Invalid choice — try 1, 2 or 3.");
+            }
+        }
+    }
+
+    /* -------------------- Owner -------------------- */
+    private static void ownerFlow() {
+        System.out.print("Enter owner password: ");
+        String pass = sc.nextLine().trim();
+        if (!OWNER_PASSWORD.equals(pass)) {
+            System.out.println("Wrong password. Returning to main menu.");
+            return;
+        }
+
+        while (true) {
+            System.out.println("\n--- OWNER MENU ---");
+            System.out.println("1) View global rates");
+            System.out.println("2) Set / Update global rates");
+            System.out.println("3) View tenants");
+            System.out.println("4) Add tenant");
+            System.out.println("5) Remove tenant (by room)");
+            System.out.println("6) Edit tenant lastReading");
+            System.out.println("7) Calculate rents for all");
+            System.out.println("8) Back to main menu");
+            System.out.print("Choice: ");
+            String c = sc.nextLine().trim();
+
+            switch (c) {
+                case "1" -> showRates();
+                case "2" -> setRates();
+                case "3" -> viewAllTenants();
+                case "4" -> addTenant();
+                case "5" -> removeTenant();
+                case "6" -> editTenantReading();
+                case "7" -> calculateAllRents();
+                case "8" -> { saveToFile(); return; }
+                default -> System.out.println("Invalid option.");
+            }
+        }
+    }
+
+    private static void showRates() {
+        System.out.println("\nGlobal rates:");
+        System.out.println("Base Rent  : ₹" + baseRent);
+        System.out.println("Water Bill : ₹" + waterBill);
+        System.out.println("EB Rate    : ₹" + ebRate + " per unit");
+    }
+
+    private static void setRates() {
+        System.out.print("Enter base rent (current " + baseRent + "): ");
+        baseRent = readIntAllowEmpty(baseRent);
+        System.out.print("Enter water bill (current " + waterBill + "): ");
+        waterBill = readIntAllowEmpty(waterBill);
+        System.out.print("Enter EB rate per unit (current " + ebRate + "): ");
+        ebRate = readIntAllowEmpty(ebRate);
+        saveToFile();
+        System.out.println("Global rates updated.");
+    }
+
+    private static void viewAllTenants() {
+        if (tenants.isEmpty()) {
+            System.out.println("No tenants found.");
+            return;
+        }
+        System.out.println("\n--- Tenants ---");
+        tenants.forEach(t -> System.out.println(t));
+    }
+
+    private static void addTenant() {
+        System.out.print("Enter tenant name: ");
+        String name = sc.nextLine().trim();
+        if (name.isEmpty()) { System.out.println("Name cannot be empty."); return; }
+
+        System.out.print("Enter room number (integer): ");
+        int room = readIntInput();
+
+        // initial reading stored as lastReading so their first bill starts next month
+        System.out.print("Enter initial EB reading (this will be stored as last month's reading): ");
+        int initial = readIntInput();
+
+        if (findTenantByRoom(room) != null) {
+            System.out.println("Room number already used. Choose another room.");
+            return;
+        }
+        tenants.add(new Tenant(name, room, initial));
+        saveToFile();
+        System.out.println("Tenant added. First EB bill will be computed next month (difference from the stored reading).");
+    }
+
+    private static void removeTenant() {
+        System.out.print("Enter room number to remove: ");
+        int room = readIntInput();
+        Tenant t = findTenantByRoom(room);
+        if (t == null) {
+            System.out.println("No tenant with that room.");
+            return;
+        }
+        tenants.remove(t);
+        saveToFile();
+        System.out.println("Removed tenant: " + t.name);
+    }
+
+    private static void editTenantReading() {
+        System.out.print("Enter room number: ");
+        int room = readIntInput();
+        Tenant t = findTenantByRoom(room);
+        if (t == null) { System.out.println("Tenant not found."); return; }
+        System.out.println("Current stored lastReading = " + t.lastReading);
+        System.out.print("Enter new lastReading (integer): ");
+        int r = readIntInput();
+        t.lastReading = r;
+        saveToFile();
+        System.out.println("Updated.");
+    }
+
+    private static void calculateAllRents() {
+        if (tenants.isEmpty()) {
+            System.out.println("No tenants to calculate.");
+            return;
+        }
+        System.out.println("\n--- Rent Summary for All Tenants ---");
+        for (Tenant t : tenants) {
+            System.out.print(t.name + " (Room " + t.room + "): ");
+            System.out.print("Base ₹" + baseRent + " + Water ₹" + waterBill + " + ");
+            System.out.print("EB ");
+            // ask owner for current reading per tenant to compute EB dynamically
+            System.out.print("(enter current reading now) for " + t.name + ": ");
+            int current = readIntInput();
+            int units = current - t.lastReading;
+            if (units < 0) {
+                System.out.println("\n Warning: current reading < stored last reading (" + t.lastReading + "). EB set to 0 for safety.");
+                units = 0;
+            }
+            int ebBill = units * ebRate;
+            int total = baseRent + waterBill + ebBill;
+            System.out.println("Units=" + units + ", EB=₹" + ebBill + " -> Total=₹" + total);
+            // update lastReading to current for next month
+            t.lastReading = current;
+        }
+        saveToFile();
+        System.out.println("All tenants updated and saved.");
+    }
+
+    /* -------------------- Tenant -------------------- */
+    private static void tenantFlow() {
+        System.out.print("Enter your room number: ");
+        int room = readIntInput();
+        Tenant t = findTenantByRoom(room);
+        if (t == null) { System.out.println("Tenant not found. Ask owner to add you first."); return; }
+
+        System.out.println("Hello " + t.name + ". Base rent: ₹" + baseRent + ", Water: ₹" + waterBill);
+        System.out.print("Enter this month's EB reading: ");
+        int current = readIntInput();
+        int units = current - t.lastReading;
+        if (units < 0) {
+            System.out.println("Warning: current reading is less than stored last reading (" + t.lastReading + "). EB units set to 0. Please verify with owner.");
+            units = 0;
+        }
+        int ebBill = units * ebRate;
+        int total = baseRent + waterBill + ebBill;
+
+        System.out.println("\n--- Your Bill ---");
+        System.out.println("Units used: " + units);
+        System.out.println("EB Bill (@ ₹" + ebRate + "): ₹" + ebBill);
+        System.out.println("Base Rent: ₹" + baseRent);
+        System.out.println("Water Bill: ₹" + waterBill);
+        System.out.println("Total to pay: ₹" + total);
+
+        // save current reading as lastReading for next month
+        t.lastReading = current;
+        saveToFile();
+        System.out.println("Your reading has been saved for next month's calculation.");
+    }
+
+    /* -------------------- Helpers & I/O -------------------- */
+
+    private static Tenant findTenantByRoom(int room) {
+        for (Tenant t : tenants) if (t.room == room) return t;
+        return null;
+    }
+
+    private static int readIntInput() {
+        while (true) {
+            String s = sc.nextLine().trim();
+            try {
+                return Integer.parseInt(s);
+            } catch (NumberFormatException e) {
+                System.out.print("Please enter a valid integer: ");
+            }
+        }
+    }
+
+    // allows pressing Enter to keep old value
+    private static int readIntAllowEmpty(int keep) {
+        String s = sc.nextLine().trim();
+        if (s.isEmpty()) return keep;
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            System.out.println("Invalid number, keeping previous value: " + keep);
+            return keep;
+        }
+    }
+
+    private static void saveToFile() {
+        try (BufferedWriter bw = new BufferedWriter(new FileWriter(FILE_NAME))) {
+            // write header: baseRent,waterBill,ebRate
+            bw.write(baseRent + "," + waterBill + "," + ebRate);
+            bw.newLine();
+            for (Tenant t : tenants) {
+                bw.write(t.toCSV());
+                bw.newLine();
+            }
+        } catch (IOException e) {
+            System.out.println("Error saving file: " + e.getMessage());
+        }
+    }
+
+    private static void loadFromFile() {
+        tenants.clear();
+        File f = new File(FILE_NAME);
+        if (!f.exists()) return;
+        try (BufferedReader br = new BufferedReader(new FileReader(f))) {
+            String header = br.readLine();
+            if (header != null) {
+                String[] parts = header.split(",", -1);
+                try {
+                    baseRent = Integer.parseInt(parts[0]);
+                } catch (Exception ex) { baseRent = 0; }
+                try {
+                    waterBill = Integer.parseInt(parts[1]);
+                } catch (Exception ex) { waterBill = 0; }
+                try {
+                    ebRate = Integer.parseInt(parts[2]);
+                } catch (Exception ex) { ebRate = 7; }
+            }
+            String line;
+            while ((line = br.readLine()) != null) {
+                Tenant t = Tenant.fromCSV(line);
+                if (t != null) tenants.add(t);
+            }
+        } catch (IOException e) {
+            System.out.println("Error reading file: " + e.getMessage());
+        }
+    }
+}
